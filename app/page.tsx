@@ -1,65 +1,198 @@
-import Image from "next/image";
+'use client';
+
+import { useEffect, useState, useCallback } from 'react';
+import { ethers } from 'ethers';
+import { useCopyBot } from '@/lib/hooks/useCopyBot';
+import { getMonitorInstance } from '@/lib/polymarket-monitor';
+import { getExecutorInstance } from '@/lib/trade-executor';
+import { WalletInput } from '@/components/WalletInput';
+import { WalletList } from '@/components/WalletList';
+import { SettingsPanel } from '@/components/SettingsPanel';
+import { TradeHistory } from '@/components/TradeHistory';
+import { MonitoringStatus } from '@/components/MonitoringStatus';
+import { WalletConnect } from '@/components/WalletConnect';
+import { TradeEvent } from '@/lib/types';
 
 export default function Home() {
+  const {
+    watchedWallets,
+    enabledWallets,
+    settings,
+    tradeHistory,
+    isMonitoring,
+    addWallet,
+    removeWallet,
+    toggleWallet,
+    updateSettings,
+    addTradeEvent,
+    updateTradeStatus,
+    clearTradeHistory,
+    startMonitoring,
+    stopMonitoring,
+  } = useCopyBot();
+
+  const [connectedWallet, setConnectedWallet] = useState<string | null>(null);
+  const [monitor] = useState(() => getMonitorInstance());
+  const [executor] = useState(() => getExecutorInstance());
+
+  // Gérer la connexion/déconnexion du wallet
+  const handleConnect = useCallback(async (address: string) => {
+    setConnectedWallet(address);
+
+    // Initialiser le signer pour l'executor
+    if (typeof window.ethereum !== 'undefined') {
+      try {
+        const provider = new ethers.BrowserProvider(window.ethereum);
+        const signer = await provider.getSigner();
+        executor.setSigner(signer);
+        console.log('✅ Wallet connected and signer initialized');
+      } catch (error) {
+        console.error('Error initializing signer:', error);
+      }
+    }
+  }, [executor]);
+
+  const handleDisconnect = useCallback(() => {
+    setConnectedWallet(null);
+    if (isMonitoring) {
+      stopMonitoring();
+      monitor.stopMonitoring();
+    }
+  }, [isMonitoring, monitor, stopMonitoring]);
+
+  // Gérer un nouveau trade détecté
+  const handleTradeDetected = useCallback(async (trade: TradeEvent) => {
+    console.log('🔔 Trade detected:', trade);
+    addTradeEvent(trade);
+
+    // Si le copy trading est activé et qu'on a un wallet connecté, copier le trade
+    if (settings.enabled && connectedWallet) {
+      updateTradeStatus(trade.id, 'COPYING');
+
+      try {
+        const result = await executor.copyTrade(trade, settings);
+
+        if (result.success) {
+          updateTradeStatus(trade.id, 'COMPLETED');
+          console.log('✅ Trade copied successfully:', result.txHash);
+
+          // Ajouter une notification de succès
+          if (result.txHash) {
+            addTradeEvent({
+              ...trade,
+              id: `copy-${trade.id}`,
+              txHash: result.txHash,
+              status: 'COMPLETED',
+              timestamp: Date.now(),
+            });
+          }
+        } else {
+          updateTradeStatus(trade.id, 'FAILED', result.error);
+          console.error('❌ Failed to copy trade:', result.error);
+        }
+      } catch (error: any) {
+        updateTradeStatus(trade.id, 'FAILED', error.message);
+        console.error('❌ Error copying trade:', error);
+      }
+    }
+  }, [settings, connectedWallet, executor, addTradeEvent, updateTradeStatus]);
+
+  // Démarrer/arrêter le monitoring
+  const handleToggleMonitoring = useCallback(() => {
+    if (isMonitoring) {
+      monitor.stopMonitoring();
+      stopMonitoring();
+    } else {
+      // Ajouter tous les wallets activés au monitor
+      enabledWallets.forEach(wallet => {
+        monitor.addWallet(wallet.address);
+      });
+
+      // Démarrer le monitoring
+      monitor.startMonitoring();
+      startMonitoring();
+
+      // S'abonner aux événements de trade
+      monitor.onTrade(handleTradeDetected);
+    }
+  }, [isMonitoring, enabledWallets, monitor, startMonitoring, stopMonitoring, handleTradeDetected]);
+
+  // Nettoyer lors du démontage
+  useEffect(() => {
+    return () => {
+      if (isMonitoring) {
+        monitor.stopMonitoring();
+      }
+    };
+  }, [isMonitoring, monitor]);
+
   return (
-    <div className="flex min-h-screen items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex min-h-screen w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the page.tsx file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
+    <div className="min-h-screen bg-zinc-50 dark:bg-black">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        <div className="space-y-6">
+          {/* Header avec statut */}
+          <MonitoringStatus
+            isMonitoring={isMonitoring}
+            enabledWalletCount={enabledWallets.length}
+            onToggle={handleToggleMonitoring}
+            walletConnected={!!connectedWallet}
+          />
+
+          {/* Connexion wallet */}
+          <WalletConnect
+            onConnect={handleConnect}
+            onDisconnect={handleDisconnect}
+          />
+
+          {/* Grille principale */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* Colonne gauche */}
+            <div className="space-y-6">
+              <WalletInput onAddWallet={addWallet} />
+              <WalletList
+                wallets={watchedWallets}
+                onToggle={toggleWallet}
+                onRemove={removeWallet}
+              />
+            </div>
+
+            {/* Colonne droite */}
+            <div className="space-y-6">
+              <SettingsPanel
+                settings={settings}
+                onUpdate={updateSettings}
+              />
+            </div>
+          </div>
+
+          {/* Historique des trades (pleine largeur) */}
+          <TradeHistory
+            trades={tradeHistory}
+            onClear={clearTradeHistory}
+          />
+
+          {/* Info et instructions */}
+          <div className="bg-blue-50 dark:bg-blue-950 rounded-lg border border-blue-200 dark:border-blue-800 p-6">
+            <h3 className="text-lg font-semibold text-blue-900 dark:text-blue-100 mb-3">
+              📚 How to use
+            </h3>
+            <ol className="space-y-2 text-sm text-blue-800 dark:text-blue-200">
+              <li>1. Connect your wallet (MetaMask or compatible)</li>
+              <li>2. Add Polymarket wallet addresses you want to copy</li>
+              <li>3. Configure your copy trading settings (percentage, limits, etc.)</li>
+              <li>4. Click "Start Monitoring" to begin detecting trades</li>
+              <li>5. Trades will be automatically copied based on your settings</li>
+            </ol>
+            <div className="mt-4 p-3 bg-yellow-100 dark:bg-yellow-900 rounded border border-yellow-300 dark:border-yellow-700">
+              <p className="text-sm text-yellow-900 dark:text-yellow-100">
+                ⚠️ <strong>Important:</strong> This bot monitors Polygon blockchain for Polymarket trades.
+                Make sure you have enough USDC in your wallet on Polygon network.
+                Trade execution is currently in simulation mode for safety.
+              </p>
+            </div>
+          </div>
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={16}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
+      </div>
     </div>
   );
 }
